@@ -50,7 +50,7 @@ public class SimpleItemComponentManager {
   private static final Map<ProtocolVersion, Object2IntMap<String>> ID = new HashMap<>();
 
   static {
-    LinkedHashMap<String, LinkedHashMap<String, String>> mapping = GSON.fromJson(
+    Map<String, Map<String, String>> mapping = GSON.fromJson(
         new InputStreamReader(
             Objects.requireNonNull(LimboAPI.class.getResourceAsStream("/mapping/data_component_types_mapping.json")),
             StandardCharsets.UTF_8

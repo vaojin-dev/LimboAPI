@@ -63,7 +63,7 @@ public class SimpleBlock implements VirtualBlock {
 
     blocks.forEach((modernId, protocolId) -> MODERN_BLOCK_STRING_MAP.put(modernId, parseNumericId(protocolId)));
 
-    LinkedHashMap<String, LinkedHashMap<String, String>> blockVersionMapping = GSON.fromJson(
+    Map<String, Map<String, String>> blockVersionMapping = GSON.fromJson(
         new InputStreamReader(
             Objects.requireNonNull(LimboAPI.class.getResourceAsStream("/mapping/blocks_mapping.json")),
             StandardCharsets.UTF_8
@@ -106,7 +106,7 @@ public class SimpleBlock implements VirtualBlock {
 
     LEGACY_BLOCK_STATE_IDS_MAP.put((short) 0, AIR);
 
-    LinkedHashMap<String, LinkedHashMap<String, String>> modernMap = GSON.fromJson(
+    Map<String, Map<String, String>> modernMap = GSON.fromJson(
         new InputStreamReader(Objects.requireNonNull(LimboAPI.class.getResourceAsStream("/mapping/blockstates_mapping.json")), StandardCharsets.UTF_8),
         LinkedHashMap.class
     );
@@ -119,7 +119,7 @@ public class SimpleBlock implements VirtualBlock {
       }
     });
 
-    LinkedHashMap<String, LinkedHashMap<String, String>> properties = GSON.fromJson(
+    Map<String, Map<String, String>> properties = GSON.fromJson(
         new InputStreamReader(
             Objects.requireNonNull(LimboAPI.class.getResourceAsStream("/mapping/defaultblockproperties.json")),
             StandardCharsets.UTF_8

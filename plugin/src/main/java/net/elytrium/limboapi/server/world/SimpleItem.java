@@ -76,7 +76,7 @@ public class SimpleItem implements VirtualItem {
 
   @SuppressWarnings("unchecked")
   public static void init() {
-    LinkedHashMap<String, LinkedHashMap<String, String>> itemsMapping = GSON.fromJson(
+    Map<String, Map<String, String>> itemsMapping = GSON.fromJson(
         new InputStreamReader(
             Objects.requireNonNull(LimboAPI.class.getResourceAsStream("/mapping/items_mapping.json")), StandardCharsets.UTF_8
         ),

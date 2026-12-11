@@ -76,7 +76,7 @@ public class SimpleBlockEntity implements VirtualBlockEntity {
 
   @SuppressWarnings("unchecked")
   public static void init() {
-    LinkedHashMap<String, LinkedHashMap<String, String>> blockEntitiesMapping = GSON.fromJson(
+    Map<String, Map<String, String>> blockEntitiesMapping = GSON.fromJson(
         new InputStreamReader(
             Objects.requireNonNull(LimboAPI.class.getResourceAsStream("/mapping/blockentities_mapping.json")), StandardCharsets.UTF_8
         ),
