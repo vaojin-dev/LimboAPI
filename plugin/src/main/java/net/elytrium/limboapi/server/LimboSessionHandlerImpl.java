@@ -39,6 +39,7 @@ import com.velocitypowered.proxy.protocol.packet.chat.session.SessionPlayerComma
 import com.velocitypowered.proxy.protocol.packet.chat.session.UnsignedPlayerCommandPacket;
 import com.velocitypowered.proxy.protocol.packet.config.FinishedUpdatePacket;
 import com.velocitypowered.proxy.protocol.packet.config.StartUpdatePacket;
+import com.velocitypowered.proxy.protocol.util.NettyPreconditions;
 import com.velocitypowered.proxy.protocol.util.PluginMessageUtil;
 import com.velocitypowered.proxy.util.except.QuietDecoderException;
 import io.netty.buffer.ByteBuf;
@@ -88,6 +89,7 @@ public class LimboSessionHandlerImpl implements MinecraftSessionHandler {
   private LimboPlayer limboPlayer;
   private ClientSettingsPacket settings;
   private String brand;
+  private byte[] modList;
   private ScheduledFuture<?> keepAliveTask;
   private ScheduledFuture<?> chatSessionTimeoutTask;
   private ScheduledFuture<?> respawnTask;
@@ -102,6 +104,7 @@ public class LimboSessionHandlerImpl implements MinecraftSessionHandler {
   private boolean switching;
   private boolean disconnecting;
   private boolean joinGameTriggered;
+  private boolean counted;
 
   public LimboSessionHandlerImpl(LimboAPI plugin, LimboImpl limbo, ConnectedPlayer player,
       LimboSessionHandler callback, StateRegistry originalState, MinecraftSessionHandler originalHandler,
@@ -119,7 +122,12 @@ public class LimboSessionHandlerImpl implements MinecraftSessionHandler {
     if (originalHandler instanceof LimboSessionHandlerImpl sessionHandler) {
       this.settings = sessionHandler.getSettings();
       this.brand = sessionHandler.getBrand();
+      this.modList = sessionHandler.getModList();
     }
+  }
+
+  public void setCounted() {
+    this.counted = true;
   }
 
   public void onConfig(LimboPlayer player) {
@@ -377,6 +385,22 @@ public class LimboSessionHandlerImpl implements MinecraftSessionHandler {
           return;
         }
       }
+
+      if (this.player.getConnection().getProtocolVersion().compareTo(ProtocolVersion.MINECRAFT_26_4) >= 0
+          && PluginMessageUtil.isModList(pluginMessage)) {
+        try {
+          ByteBuf buf = pluginMessage.content();
+          int length = buf.readableBytes();
+          NettyPreconditions.checkFrame(length <= Settings.IMP.MAIN.MAX_MODLIST_LENGTH,
+              "Bad array size (got %s, maximum is %s)", length, Settings.IMP.MAIN.MAX_MODLIST_LENGTH);
+          byte[] array = new byte[length];
+          buf.getBytes(buf.readerIndex(), array);
+          this.modList = array;
+        } catch (QuietDecoderException ignored) {
+          this.kickTooBigPacket("modlist", pluginMessage.content().readableBytes());
+          return;
+        }
+      }
     } else if (packet instanceof UnsignedPlayerCommandPacket commandPacket) {
       this.handleChat("/" + commandPacket.getCommand());
       return;
@@ -413,8 +437,12 @@ public class LimboSessionHandlerImpl implements MinecraftSessionHandler {
       this.respawnTask.cancel(true);
     }
 
-    if (this.loaded) {
+    if (this.counted) {
+      this.counted = false;
       this.limbo.onDisconnect();
+    }
+
+    if (this.loaded) {
       this.callback.onDisconnect();
     }
   }
@@ -509,6 +537,10 @@ public class LimboSessionHandlerImpl implements MinecraftSessionHandler {
 
   public String getBrand() {
     return this.brand;
+  }
+
+  public byte[] getModList() {
+    return this.modList;
   }
 
   static {

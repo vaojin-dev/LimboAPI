@@ -40,13 +40,10 @@ import com.velocitypowered.api.event.player.PlayerChooseInitialServerEvent;
 import com.velocitypowered.api.event.player.ServerConnectedEvent;
 import com.velocitypowered.api.network.HandshakeIntent;
 import com.velocitypowered.api.network.ProtocolVersion;
-import com.velocitypowered.api.proxy.InboundConnection;
 import com.velocitypowered.api.proxy.crypto.IdentifiedKey;
 import com.velocitypowered.api.proxy.player.TabList;
 import com.velocitypowered.api.util.GameProfile;
 import com.velocitypowered.api.util.UuidUtils;
-import com.velocitypowered.natives.compression.VelocityCompressor;
-import com.velocitypowered.natives.util.Natives;
 import com.velocitypowered.proxy.VelocityServer;
 import com.velocitypowered.proxy.config.PlayerInfoForwarding;
 import com.velocitypowered.proxy.config.VelocityConfiguration;
@@ -59,12 +56,10 @@ import com.velocitypowered.proxy.connection.client.LoginInboundConnection;
 import com.velocitypowered.proxy.crypto.IdentifiedKeyImpl;
 import com.velocitypowered.proxy.network.Connections;
 import com.velocitypowered.proxy.protocol.StateRegistry;
-import com.velocitypowered.proxy.protocol.VelocityConnectionEvent;
-import com.velocitypowered.proxy.protocol.netty.MinecraftCompressorAndLengthEncoder;
+import com.velocitypowered.proxy.protocol.packet.ConnectionOptions;
 import com.velocitypowered.proxy.protocol.packet.ServerLoginSuccessPacket;
 import com.velocitypowered.proxy.protocol.packet.SetCompressionPacket;
 import io.netty.channel.ChannelHandler;
-import io.netty.channel.ChannelOutboundHandlerAdapter;
 import io.netty.channel.ChannelPipeline;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
@@ -96,6 +91,7 @@ public class LoginListener {
 
   private static final MethodHandle DELEGATE_FIELD;
   private static final BiConsumer<Object, MinecraftConnection> MC_CONNECTION_SETTER;
+  private static final BiConsumer<Object, ConnectedPlayer> CONNECTED_PLAYER_SETTER;
   private static final MethodHandle CONNECTED_PLAYER_CONSTRUCTOR;
   private static final MethodHandle SPAWNED_FIELD;
   private static final BiConsumer<ConnectedPlayer, TabList> TAB_LIST_SETTER;
@@ -173,9 +169,9 @@ public class LoginListener {
               event.getGameProfile(),
               connection,
               inboundConnection.getVirtualHost().orElse(null),
-              ((InboundConnection) inboundConnection).getRawVirtualHost().orElse(null),
+              inboundConnection.getRawVirtualHost().orElse(null),
               event.isOnlineMode(),
-              ((InboundConnection) inboundConnection).getHandshakeIntent(),
+              inboundConnection.getHandshakeIntent(),
               playerKey
           );
 
@@ -189,25 +185,23 @@ public class LoginListener {
 
           if (connection.getProtocolVersion().compareTo(ProtocolVersion.MINECRAFT_1_20_2) >= 0) {
             loginHandler.setPlayer(player);
+          } else {
+            CONNECTED_PLAYER_SETTER.accept(handler, player);
           }
           if (this.server.canRegisterConnection(player)) {
             if (!connection.isClosed()) {
               // Complete the Login process.
               int threshold = this.server.getConfiguration().getCompressionThreshold();
               ChannelPipeline pipeline = connection.getChannel().pipeline();
+              boolean compressionHandshake = connection.getProtocolVersion().compareTo(ProtocolVersion.MINECRAFT_26_4) >= 0;
               boolean compressionEnabled = threshold >= 0 && connection.getProtocolVersion().compareTo(ProtocolVersion.MINECRAFT_1_8) >= 0
                   && pipeline.context(Connections.FRAME_ENCODER) != null;
               if (compressionEnabled) {
                 connection.write(new SetCompressionPacket(threshold));
-                this.plugin.fixDecompressor(pipeline, threshold, true);
-                if (!Settings.IMP.MAIN.COMPATIBILITY_MODE) {
-                  pipeline.addFirst(Connections.COMPRESSION_ENCODER, new ChannelOutboundHandlerAdapter());
+                if (compressionHandshake) {
+                  loginHandler.setPendingCompressionThreshold(threshold);
                 } else {
-                  int level = this.server.getConfiguration().getCompressionLevel();
-                  VelocityCompressor compressor = Natives.compress.get().create(level);
-                  pipeline.addBefore(Connections.MINECRAFT_ENCODER, Connections.COMPRESSION_ENCODER,
-                      new MinecraftCompressorAndLengthEncoder(threshold, compressor));
-                  pipeline.remove(Connections.FRAME_ENCODER);
+                  this.plugin.applyCompression(pipeline, threshold);
                 }
               }
 
@@ -216,10 +210,8 @@ public class LoginListener {
               }
 
               this.plugin.inject3rdParty(player, connection, pipeline);
-              if (compressionEnabled) {
-                pipeline.fireUserEventTriggered(VelocityConnectionEvent.COMPRESSION_ENABLED);
-              } else {
-                pipeline.fireUserEventTriggered(VelocityConnectionEvent.COMPRESSION_DISABLED);
+              if (!compressionHandshake) {
+                this.plugin.notifyCompression(pipeline, compressionEnabled);
               }
 
               VelocityConfiguration configuration = this.server.getConfiguration();
@@ -233,6 +225,9 @@ public class LoginListener {
               success.setProperties(player.getGameProfileProperties());
               success.setUuid(playerUniqueID);
               success.setSessionId(this.server.getSessionId());
+              if (compressionEnabled) {
+                success.setOptions(ConnectionOptions.COMPRESSION);
+              }
 
               if (Settings.IMP.MAIN.COMPATIBILITY_MODE) {
                 connection.write(success);
@@ -242,18 +237,21 @@ public class LoginListener {
                 successHook.setProperties(player.getGameProfileProperties());
                 successHook.setUuid(playerUniqueID);
                 successHook.setSessionId(this.server.getSessionId());
+                if (compressionEnabled) {
+                  successHook.setOptions(ConnectionOptions.COMPRESSION);
+                }
                 connection.write(successHook);
 
                 ChannelHandler compressionHandler = pipeline.get(Connections.COMPRESSION_ENCODER);
                 if (compressionHandler != null) {
-                  connection.write(this.plugin.encodeSingleLogin(success, connection.getProtocolVersion()));
+                  connection.write(this.plugin.encodeSingleLogin(success, connection.getProtocolVersion(), connection.getChannel().alloc()));
                 } else {
                   ChannelHandler frameHandler = pipeline.get(Connections.FRAME_ENCODER);
                   if (frameHandler != null) {
                     pipeline.remove(frameHandler);
                   }
 
-                  connection.write(this.plugin.encodeSingleLoginUncompressed(success, connection.getProtocolVersion()));
+                  connection.write(this.plugin.encodeSingleLoginUncompressed(success, connection.getProtocolVersion(), connection.getChannel().alloc()));
                 }
               }
 
@@ -280,6 +278,10 @@ public class LoginListener {
   private void fireRegisterEvent(ConnectedPlayer player, MinecraftConnection connection,
       InitialInboundConnection inbound, Object handler) {
     this.server.getEventManager().fire(new LoginLimboRegisterEvent(player)).thenAcceptAsync(limboRegisterEvent -> {
+      if (connection.isClosed()) {
+        return;
+      }
+
       LoginTasksQueue queue = new LoginTasksQueue(this.plugin, handler, this.server, player, inbound, limboRegisterEvent.getOnJoinCallbacks());
       this.plugin.addLoginQueue(player, queue);
       this.plugin.setKickCallback(player, limboRegisterEvent.getOnKickCallback());
@@ -338,6 +340,10 @@ public class LoginListener {
       Field mcConnectionField = AuthSessionHandler.class.getDeclaredField("mcConnection");
       mcConnectionField.setAccessible(true);
       MC_CONNECTION_SETTER = LambdaUtil.setterOf(mcConnectionField);
+
+      Field connectedPlayerField = AuthSessionHandler.class.getDeclaredField("connectedPlayer");
+      connectedPlayerField.setAccessible(true);
+      CONNECTED_PLAYER_SETTER = LambdaUtil.setterOf(connectedPlayerField);
 
       SPAWNED_FIELD = MethodHandles.privateLookupIn(ClientPlaySessionHandler.class, MethodHandles.lookup())
           .findSetter(ClientPlaySessionHandler.class, "spawned", boolean.class);

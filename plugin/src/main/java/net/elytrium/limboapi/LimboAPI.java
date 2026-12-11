@@ -39,13 +39,16 @@ import com.velocitypowered.proxy.network.Connections;
 import com.velocitypowered.proxy.protocol.MinecraftPacket;
 import com.velocitypowered.proxy.protocol.ProtocolUtils;
 import com.velocitypowered.proxy.protocol.StateRegistry;
+import com.velocitypowered.proxy.protocol.VelocityConnectionEvent;
 import com.velocitypowered.proxy.protocol.netty.MinecraftCompressDecoder;
 import com.velocitypowered.proxy.protocol.netty.MinecraftCompressorAndLengthEncoder;
 import com.velocitypowered.proxy.protocol.netty.MinecraftDecoder;
 import com.velocitypowered.proxy.protocol.netty.MinecraftEncoder;
 import com.velocitypowered.proxy.protocol.netty.MinecraftVarintLengthEncoder;
 import io.netty.buffer.ByteBuf;
+import io.netty.buffer.ByteBufAllocator;
 import io.netty.channel.ChannelHandler;
+import io.netty.channel.ChannelOutboundHandlerAdapter;
 import io.netty.channel.ChannelPipeline;
 import java.io.File;
 import java.io.IOException;
@@ -53,8 +56,6 @@ import java.io.InputStream;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.nio.file.Path;
-import java.util.HashMap;
-import java.util.HashSet;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -130,7 +131,7 @@ import org.slf4j.Logger;
 )
 public class LimboAPI implements LimboFactory {
 
-  private static final int SUPPORTED_MAXIMUM_PROTOCOL_VERSION_NUMBER = 777;
+  private static final int SUPPORTED_MAXIMUM_PROTOCOL_VERSION_NUMBER = 778;
 
   @MonotonicNonNull
   private static Logger LOGGER;
@@ -148,9 +149,9 @@ public class LimboAPI implements LimboFactory {
   private final CachedPackets packets;
   private final PacketFactory packetFactory;
   private final SimpleItemComponentManager itemComponentManager = new SimpleItemComponentManager();
-  private final HashMap<Player, LoginTasksQueue> loginQueue;
-  private final HashMap<Player, Function<KickedFromServerEvent, Boolean>> kickCallback;
-  private final HashMap<Player, RegisteredServer> nextServer;
+  private final Map<Player, LoginTasksQueue> loginQueue;
+  private final Map<Player, Function<KickedFromServerEvent, Boolean>> kickCallback;
+  private final Map<Player, RegisteredServer> nextServer;
 
   private PreparedPacketFactory preparedPacketFactory;
   private PreparedPacketFactory configPreparedPacketFactory;
@@ -169,12 +170,12 @@ public class LimboAPI implements LimboFactory {
     this.server = (VelocityServer) server;
     this.metricsFactory = metricsFactory;
     this.configFile = dataDirectory.resolve("config.yml").toFile();
-    this.players = new HashSet<>();
+    this.players = ConcurrentHashMap.newKeySet();
     this.packetFactory = new PacketFactoryImpl();
     this.packets = new CachedPackets(this);
-    this.loginQueue = new HashMap<>();
-    this.kickCallback = new HashMap<>();
-    this.nextServer = new HashMap<>();
+    this.loginQueue = new ConcurrentHashMap<>();
+    this.kickCallback = new ConcurrentHashMap<>();
+    this.nextServer = new ConcurrentHashMap<>();
 
     int maximumProtocolVersionNumber = ProtocolVersion.MAXIMUM_VERSION.getProtocol();
     if (maximumProtocolVersionNumber < SUPPORTED_MAXIMUM_PROTOCOL_VERSION_NUMBER) {
@@ -425,12 +426,12 @@ public class LimboAPI implements LimboFactory {
     return (PreparedPacket) this.configPreparedPacketFactory.createPreparedPacket(minVersion, maxVersion);
   }
 
-  public ByteBuf encodeSingleLogin(MinecraftPacket packet, ProtocolVersion version) {
-    return this.loginPreparedPacketFactory.encodeSingle(packet, version);
+  public ByteBuf encodeSingleLogin(MinecraftPacket packet, ProtocolVersion version, ByteBufAllocator alloc) {
+    return this.loginPreparedPacketFactory.encodeSingle(packet, version, alloc);
   }
 
-  public ByteBuf encodeSingleLoginUncompressed(MinecraftPacket packet, ProtocolVersion version) {
-    return this.loginUncompressedPreparedPacketFactory.encodeSingle(packet, version);
+  public ByteBuf encodeSingleLoginUncompressed(MinecraftPacket packet, ProtocolVersion version, ByteBufAllocator alloc) {
+    return this.loginUncompressedPreparedPacketFactory.encodeSingle(packet, version, alloc);
   }
 
   public void inject3rdParty(Player player, MinecraftConnection connection, ChannelPipeline pipeline) {
@@ -495,6 +496,27 @@ public class LimboAPI implements LimboFactory {
 
   public void deject3rdParty(ChannelPipeline pipeline) {
     this.preparedPacketFactory.deject(pipeline);
+  }
+
+  public void applyCompression(ChannelPipeline pipeline, int threshold) {
+    this.fixDecompressor(pipeline, threshold, true);
+    if (!Settings.IMP.MAIN.COMPATIBILITY_MODE) {
+      pipeline.addFirst(Connections.COMPRESSION_ENCODER, new ChannelOutboundHandlerAdapter());
+    } else {
+      int level = this.server.getConfiguration().getCompressionLevel();
+      VelocityCompressor compressor = Natives.compress.get().create(level);
+      pipeline.addBefore(Connections.MINECRAFT_ENCODER, Connections.COMPRESSION_ENCODER,
+          new MinecraftCompressorAndLengthEncoder(threshold, compressor));
+      pipeline.remove(Connections.FRAME_ENCODER);
+    }
+  }
+
+  public void notifyCompression(ChannelPipeline pipeline, boolean compressionEnabled) {
+    if (compressionEnabled) {
+      pipeline.fireUserEventTriggered(VelocityConnectionEvent.COMPRESSION_ENABLED);
+    } else {
+      pipeline.fireUserEventTriggered(VelocityConnectionEvent.COMPRESSION_DISABLED);
+    }
   }
 
   public void fixDecompressor(ChannelPipeline pipeline, int threshold, boolean onLogin) {
@@ -619,7 +641,11 @@ public class LimboAPI implements LimboFactory {
   }
 
   public void setKickCallback(Player player, Function<KickedFromServerEvent, Boolean> queue) {
-    this.kickCallback.put(player, queue);
+    if (queue == null) {
+      this.kickCallback.remove(player);
+    } else {
+      this.kickCallback.put(player, queue);
+    }
   }
 
   public void removeKickCallback(Player player) {
@@ -676,10 +702,6 @@ public class LimboAPI implements LimboFactory {
 
   public ProtocolVersion getPrepareMaxVersion() {
     return this.maxVersion;
-  }
-
-  public EventManagerHook getEventManagerHook() {
-    return this.eventManagerHook;
   }
 
   @Override
